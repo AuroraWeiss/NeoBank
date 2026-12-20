@@ -74,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
          * After successful validation, the password is hashed,
          * and a new record is inserted into the users table.
          */
-        if ($action === 'create_admin') {
+                if ($action === 'create_admin') {
 
             // Retrieve and normalize form data.
             $name = trim((string)($_POST['full_name'] ?? ''));
@@ -95,29 +95,87 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
             }
 
-            /**
-             * Prepare the SQL INSERT statement.
-             *
-             * Question marks (?) are positional parameters.
-             * Actual values are passed through execute(),
-             * separately from the SQL statement text.
-             */
-            $stmt = db()->prepare(
-                'INSERT INTO users
-                 (full_name, email, password_hash, role)
-                 VALUES (?, ?, ?, ?)'
-            );
+            // Retrieve the PostgreSQL connection.
+            $pdo = db();
 
-            // Save the administrator in PostgreSQL.
-            $stmt->execute([
-                $name,
-                $email,
-                password_hash($password, PASSWORD_DEFAULT),
-                'ADMIN'
-            ]);
+            try {
+
+                /**
+                 * Start a database transaction.
+                 *
+                 * The administrator and the associated bank account
+                 * must be created together.
+                 */
+                $pdo->beginTransaction();
+
+                /**
+                 * Prepare the SQL INSERT statement.
+                 *
+                 * Question marks (?) are positional parameters.
+                 * Actual values are passed through execute(),
+                 * separately from the SQL statement text.
+                 *
+                 * RETURNING id retrieves the new administrator ID.
+                 */
+                $stmt = $pdo->prepare(
+                    'INSERT INTO users
+                     (full_name, email, password_hash, role)
+                     VALUES (?, ?, ?, ?) RETURNING id'
+                );
+
+                // Save the administrator in PostgreSQL.
+                $stmt->execute([
+                    $name,
+                    $email,
+                    password_hash($password, PASSWORD_DEFAULT),
+                    'ADMIN'
+                ]);
+
+                // Retrieve the new administrator ID.
+                $userId = (int)$stmt->fetchColumn();
+
+                /**
+                 * Generate a random virtual bank account number.
+                 *
+                 * random_bytes() generates random bytes.
+                 * bin2hex() converts them to a hexadecimal string.
+                 * strtoupper() converts letters to uppercase.
+                 */
+                $accountNumber = 'NB' . strtoupper(
+                    bin2hex(random_bytes(10))
+                );
+
+                /**
+                 * Create a bank account for the administrator.
+                 *
+                 * The account is associated with the administrator
+                 * through the user_id foreign key.
+                 */
+                $stmt = $pdo->prepare(
+                    'INSERT INTO accounts (user_id, account_number)
+                     VALUES (?, ?)'
+                );
+
+                $stmt->execute([
+                    $userId,
+                    $accountNumber
+                ]);
+
+                // Commit both database operations.
+                $pdo->commit();
+
+            } catch (Throwable $exception) {
+
+                // Roll back all changes if an error occurs.
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+
+                throw $exception;
+            }
 
             // Notify the user of successful account creation.
-            flash('A new administrator account has been created.');
+            flash('A new administrator and bank account have been created.');
 
         /**
          * Add a financial transaction category.
